@@ -283,7 +283,9 @@ def run_single_episode(config, policy, preprocessor, postprocessor, episode, out
 
                     for k in cam_keys:
                         frame_path = frame_temp_dirs[k] / f"frame_{step:04d}.png"
-                        img = (observation[k].squeeze(0).cpu().numpy().transpose(1, 2, 0) * 255).astype(np.uint8)
+                        img = observation[k].squeeze(0).cpu().numpy().transpose(1, 2, 0)
+                        if img.dtype != np.uint8:
+                            img = (img * 255).clip(0, 255).astype(np.uint8)
                         if img.shape[-1] == 1:
                             img = img.squeeze(-1)
                         imageio.imwrite(str(frame_path), img)

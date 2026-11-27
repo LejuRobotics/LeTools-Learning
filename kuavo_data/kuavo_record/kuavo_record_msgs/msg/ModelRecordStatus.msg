@@ -1,0 +1,4 @@
+# 同一时刻的采集状态快照，汇总整体状态、本轮累计接管次数和各部位的控制来源。
+RecordState current_state
+TakeoverCount takeover_count
+ControlParts control_parts

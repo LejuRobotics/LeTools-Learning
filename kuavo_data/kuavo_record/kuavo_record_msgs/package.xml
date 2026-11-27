@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>kuavo_record_msgs</name>
+  <version>0.1.0</version>
+  <description>模型辅助采集状态的 ROS 消息定义。</description>
+  <maintainer email="lejurobot@lejurobot.com">Leju Robotics</maintainer>
+  <license>GPLv3</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+  <build_depend>message_generation</build_depend>
+  <build_export_depend>message_runtime</build_export_depend>
+  <exec_depend>message_runtime</exec_depend>
+
+  <export/>
+</package>

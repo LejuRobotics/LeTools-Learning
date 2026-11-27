@@ -18,9 +18,9 @@ class DecisionRecorder:
         self.episode_id = os.environ.get("DAGGER_EPISODE_ID")
         if self.episode_id:
             import rospy
-            from std_msgs.msg import String
+            from kuavo_deploy.utils.dagger_msgs import DaggerDecision
             # rospy's bounded asynchronous publisher keeps socket writes off the control loop.
-            self.publisher = rospy.Publisher(DECISION_TOPIC, String, queue_size=1000)
+            self.publisher = rospy.Publisher(DECISION_TOPIC, DaggerDecision, queue_size=1000)
             deadline = time.monotonic() + 3.0
             while self.publisher.get_num_connections() == 0:
                 if rospy.is_shutdown() or time.monotonic() >= deadline:
@@ -32,13 +32,17 @@ class DecisionRecorder:
         if self.publisher is None:
             return
         import rospy
-        from std_msgs.msg import String
+        from kuavo_deploy.utils.dagger_msgs import DaggerDecision
         parts = source.split("+")
-        event = dict(schema_version=4, episode_id=self.episode_id,
-                     stamp_ns=rospy.Time.now().to_nsec(), source=source)
+        event = DaggerDecision()
+        event.header.stamp = rospy.Time.now()
+        event.schema_version = 4
+        event.episode_id = self.episode_id
+        event.source = source
         for side in ("left", "right", "waist"):
-            event[side + "_intervention"] = any(p in (side + "_blend", side + "_vr") for p in parts)
-        self.publisher.publish(String(data=json.dumps(event, allow_nan=False)))
+            setattr(event, side + "_intervention",
+                    any(p in (side + "_blend", side + "_vr") for p in parts))
+        self.publisher.publish(event)
 
     def close(self):
         if self.publisher is not None:

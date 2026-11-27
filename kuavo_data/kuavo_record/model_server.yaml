@@ -1,0 +1,28 @@
+# 选择采集配置来源，并设置模型服务的启动环境。
+# platform 从本轮平台资源读取配置；local 使用部署时选定的本机采集配置。
+selection_source: platform
+# 仅用于 local 模式准备平台模型且平台未选轨迹时。填写以仓库根目录为基准、位于本采集包内的非空 bag 文件。
+# 设为 null 禁用初始化轨迹；删除此项则沿用本机采集配置中的轨迹。平台模式使用平台本轮选择的轨迹。
+local_init_bag: kuavo_data/kuavo_record/init.bag
+# local 模式下，是否由采集服务启动和管理本机模型服务。
+enabled: true
+# 平台仅下发模型参数时，从此文件读取机器人、相机等采集参数；平台下发完整采集配置时无需读取此文件。
+# 本机托管模型时，此文件须与部署参数 --config 指向同一份采集配置，且 policy_type 须为 client。
+deploy_config: configs/deploy/deploy.yaml
+# 本机托管模型时，从此文件的 adapters 中按 profile 读取启动参数和 checkpoint。
+server_config: configs/server/launcher.yaml
+# 本机托管时选择的适配器配置名。平台所选 profile 与此处相同时，也使用下方的 env 和 environment。
+profile: openpi
+# 使用指定的 uv 项目启动模型服务；no_sync 为 true 时跳过依赖同步。
+env:
+  mode: uv
+  project: ${REPO_ROOT}/kuavo_model/external_models/openpi
+  no_sync: true
+# 传给模型服务子进程的环境变量。
+environment:
+  CUDA_VISIBLE_DEVICES: "0"
+  PYTHONUNBUFFERED: "1"
+
+# 按 modelId、versionId 两级匹配平台模型，可设置 profile、默认 args 和参数字段映射 config_fields。
+# 平台配置解析出的同名参数优先于绑定中的默认 args。空映射表示未为特定模型配置绑定。
+model_bindings: {}

@@ -24,7 +24,7 @@ flowchart LR
 
 | 位置 | 配套要求 |
 | --- | --- |
-| 下位机 KRC | 包含新候选发布逻辑，编译并运行 `wheel_ik_ros_uni_cpp_node`；candidate-only 模式持续发布 `/dagger/vr/arm_candidate`，类型为 `std_msgs/String`，`data` 是 JSON |
+| 下位机 KRC | 包含新候选发布逻辑及配套 `kuavo_msgs`，编译并运行 `wheel_ik_ros_uni_cpp_node`；candidate-only 模式持续发布 `/dagger/vr/arm_candidate`，类型为 `kuavo_msgs/DaggerArmCandidate` |
 | 边侧 LeTools | 固定使用 `kuavo_deploy/utils/dagger_action_arbiter.py` 中的新协议接收逻辑；`inference.dagger_vr_candidate_topic` 默认 `/dagger/vr/arm_candidate`，仅在下位机使用其他话题名时覆盖 |
 | 5W 执行服务 | 提供 `/enable_arm_traj_interpolator`（`std_srvs/SetBool`）、`/humanoid_wheel/set_incremental_arm_traj_link`（`kuavo_msgs/SetIncrementalArmTrajLink`）及 `/enable_lb_arm_quick_mode`（`kuavo_msgs/changeLbQuickModeSrv`）；边侧初始化会启用插补、绑定 `/kuavo_arm_traj` 并设置 `quickMode=2` |
 | 躯干跟随 | 开启 `dagger_waist_on: true` 时，KRC 必须包含下文的 `waist` 候选扩展与配置确认逻辑；KRC 本地订阅适配器的 `/dagger/vr/body_pose` 并求解四关节候选 |
@@ -35,7 +35,16 @@ flowchart LR
 
 ## 安装与 ROS 网络
 
-机器人下位机使用 `kuavo-ros-control` 的 `yichao/dagger` 分支；先按该仓库的 `README_DAGGER_5W_DEPLOY.md` 完成 catkin 编译和 wheel 部署。编译结束后再复制 SDK 和生成的消息包。
+机器人下位机使用 `kuavo-ros-control` 的 `yichao/dagger` 分支；先按该仓库的 `README_DAGGER_5W_DEPLOY.md` 完成 wheel 部署。该仓库的 `kuavo_msgs/msg/` 必须包含与本仓库 `kuavo_deploy/msg/` 完全一致的 `DaggerArmCandidate.msg`、`DaggerWaistCandidate.msg`、`DaggerWaistConfig.msg` 和 `DaggerDecision.msg`，并在 `kuavo_msgs/CMakeLists.txt` 的 `add_message_files()` 中注册。先编译 `kuavo_msgs`，再编译 `motion_capture_ik`。编译结束后再复制 SDK 和生成的消息包。
+
+边侧会优先使用 SDK 中正式生成的四个消息类；SDK 尚未同步时，会根据仓库内相同的 `.msg` 动态生成相同 `kuavo_msgs/...` wire type。该回退只解决边侧 Python 消息加载，KRC 仍必须正式编译这些消息。可用 `rosmsg md5` 核对两端定义：
+
+```bash
+rosmsg md5 kuavo_msgs/DaggerArmCandidate
+rosmsg md5 kuavo_msgs/DaggerWaistCandidate
+rosmsg md5 kuavo_msgs/DaggerWaistConfig
+rosmsg md5 kuavo_msgs/DaggerDecision
+```
 
 边侧机获取代码并创建 eval 环境，先完成通用安装：
 
@@ -89,7 +98,7 @@ roslaunch noitom_hi5_hand_udp_python launch_quest3_ik.launch \
 
 先停止旧的普通 VR launch，再启动候选模式；只修改 `/quest3/dagger_candidate_only` 参数不会更新已运行 IK 节点缓存的模式。上述命令显式选择 wheel C++ IK 入口，不依赖 launch 文件的默认值。四关节躯干跟随要求候选适配器发布 Chest（23）的 `/dagger/vr/body_pose`，由 KRC 本地接收；适配器同时发布 Head（25）的 `/dagger/vr/head_pose`，头部位姿不参与躯干控制。
 
-更新 KRC 的 C++ 候选逻辑后，在 KRC 根目录执行 `catkin build motion_capture_ik`，再 `source devel/setup.bash` 并重新启动上述 VR launch；已运行进程不会自动加载新二进制。更新 Python 适配器后也需重启 launch。边侧修改部署 YAML 后，退出旧 eval 菜单，按实际配置路径重新启动；仅修改候选协议或渐变配置时，模型服务无需重启。
+更新 KRC 的消息及 C++ 候选逻辑后，在 KRC 根目录依次执行 `catkin build kuavo_msgs` 和 `catkin build motion_capture_ik`，再 `source devel/setup.bash` 并重新启动上述 VR launch；已运行进程不会自动加载新二进制。更新 Python 适配器后也需重启 launch。边侧修改部署 YAML 后，退出旧 eval 菜单，按实际配置路径重新启动；仅修改候选协议或渐变配置时，模型服务无需重启。
 
 在边侧机先确认候选和请求能持续到达：
 
@@ -107,22 +116,22 @@ rostopic echo -n 1 /dagger/vr/right_intervention
 
 | 话题 | 类型与内容 |
 | --- | --- |
-| `/dagger/vr/arm_candidate` | `std_msgs/String`，JSON 包含手臂位置、速度、请求及就绪状态；扩展的 `waist` 对象携带腰部关节候选及其独立源时间戳 |
+| `/dagger/vr/arm_candidate` | `kuavo_msgs/DaggerArmCandidate`，包含手臂位置、速度、请求及就绪状态；嵌套的 `waist` 携带腰部关节候选及其独立源时间戳 |
 | `/dagger/vr/eef_action` | `sensor_msgs/JointState`，左右 trigger 对应两个 `[0,1]` 末端候选 |
 | `/dagger/vr/{left,right}_intervention` | `std_msgs/Bool`，对应握把接管请求及心跳 |
 | `/dagger/vr/body_pose` | `geometry_msgs/PoseStamped`，KRC 本地的胸部输入，边侧不订阅、不求解 |
-| `/dagger/vr/waist_config` | `std_msgs/String`，边侧自动发布的 latched 配置，KRC 接收并在候选中确认 |
+| `/dagger/vr/waist_config` | `kuavo_msgs/DaggerWaistConfig`，边侧自动发布的 latched 配置，KRC 接收并在候选中确认 |
 
 ### 新手臂候选协议
 
-`/dagger/vr/arm_candidate` 的 `data` 是 JSON 字符串，字段如下。手臂数组始终为左臂 7 维、右臂 7 维，即使边侧只控制一侧也保留 14 维；数组不包含夹爪或下半身。
+`/dagger/vr/arm_candidate` 使用强类型消息 `kuavo_msgs/DaggerArmCandidate`，字段如下。消息定义保存在 `kuavo_deploy/msg/`，KRC 使用的正式 `kuavo_msgs` 必须采用相同定义。手臂数组始终为左臂 7 维、右臂 7 维，即使边侧只控制一侧也保留 14 维；数组不包含夹爪或下半身。
 
 | 字段 | 类型与含义 |
 | --- | --- |
 | `schema_version` | 整数，当前为 `1` |
 | `session` | 非空字符串，标识下位机 IK 节点本次启动；节点重启后变化 |
 | `sequence` | 非负整数，同一 session 内逐帧递增；边侧忽略重复或倒序消息 |
-| `stamp_ns` | 正整数，下位机发布候选时的 ROS 时间，单位纳秒；不代表硬件执行时刻 |
+| `header.stamp` | 下位机发布候选时的 ROS 时间；不代表硬件执行时刻 |
 | `position` | 14 个有限数值，单位 rad |
 | `velocity` | 14 个有限数值，单位 rad/s，与 position 属于同一候选帧 |
 | `left_requested` / `right_requested` | 布尔值，下位机收到的对应侧介入请求 |
@@ -134,7 +143,7 @@ rostopic echo -n 1 /dagger/vr/right_intervention
 
 边侧初始化只要求收到字段合法、时间新鲜的候选包，不要求此时按住 grip 或 `ready=true`。实际手臂接管还要求对应 intervention 请求有效，arm/eef 候选在按下后更新，并且包内对应侧 `requested=true`、`ready=true` 且代次有效。`ready` 表示候选准备完成；实际选用的来源可查看运行日志中的 `DAgger arbitration ... source=...`，启用录制时还会写入 `/dagger/decision`。
 
-边侧按 `stamp_ns` 检查消息年龄：不能早于当前 ROS 时间超过 `dagger_vr_action_timeout`（默认 0.2 秒），也不能超前超过 0.05 秒。因此两机必须使用一致的 ROS 时间并同步时钟。持续收到消息但报 `Stale candidate packet` 时，需同时检查时间偏差和传输延迟。
+边侧按 `header.stamp` 检查消息年龄：不能早于当前 ROS 时间超过 `dagger_vr_action_timeout`（默认 0.2 秒），也不能超前超过 0.05 秒。因此两机必须使用一致的 ROS 时间并同步时钟。持续收到消息但报 `Stale candidate packet` 时，需同时检查时间偏差和传输延迟。
 
 腰部候选扩展保持 `schema_version=1`，不改变原有手臂字段。`waist` 包含：
 
@@ -143,7 +152,7 @@ rostopic echo -n 1 /dagger/vr/right_intervention
 | `config_session` | 当前边侧配置会话；必须与边侧本轮发送的值匹配 |
 | `requested` / `ready` | 有效控制侧 grip 请求；本轮腰部锚点、反馈和 IK 是否有效 |
 | `generation` | 每次重新建立腰部锚点递增；与节点 session、配置会话一起区分介入轮次 |
-| `stamp_ns` | 本次候选依赖的胸部位姿和反馈中较早的源时间，单位 ns；重复发布不会刷新旧输入的年龄，未就绪时为 0 |
+| `source_stamp` | 本次候选依赖的胸部位姿和反馈中较早的 ROS 时间；重复发布不会刷新旧输入的年龄，未就绪时为零时间 |
 | `position` | 四个有限弧度值，顺序 `[knee, leg, waist_pitch, waist_yaw]` |
 
 腰部开启时，边侧自动通过 `/dagger/vr/waist_config` 发送 `schema_version=1`、随机 `session`、`which_arm`、四维 `lower`/`upper`、`lock_mask`/`lock_position`、`max_speed`、`action_timeout` 和 `signal_timeout`。关节限位和锁定位置单位 rad，速度 rad/s，超时 s；KRC 还会施加自身 URDF 限位。每个 episode 重新生成配置会话，避免沿用上一条数据的腰部锚点。
@@ -302,7 +311,7 @@ DAgger 客户端会将服务端错误响应和模型重置失败作为异常退�
 
 | `inference` 下的参数 | 默认话题 | 消息及用途 |
 | --- | --- | --- |
-| `dagger_vr_candidate_topic` | `/dagger/vr/arm_candidate` | `std_msgs/String`，JSON `schema_version=1`；14 维位置 rad、速度 rad/s 及请求、ready、介入代次，用于手臂控制、启动路由检查和录包 |
+| `dagger_vr_candidate_topic` | `/dagger/vr/arm_candidate` | `kuavo_msgs/DaggerArmCandidate`，`schema_version=1`；14 维位置 rad、速度 rad/s 及请求、ready、介入代次，用于手臂控制、启动路由检查和录包 |
 | `dagger_vr_eef_topic` | `/dagger/vr/eef_action` | `JointState.position=[左末端,右末端]`，归一化到 `[0,1]` |
 | `dagger_left_intervention_topic` | `/dagger/vr/left_intervention` | `std_msgs/Bool`；`true` 请求左侧接管，`false` 释放；单臂任务只订阅控制侧 |
 | `dagger_right_intervention_topic` | `/dagger/vr/right_intervention` | `std_msgs/Bool`；`true` 请求右侧接管，`false` 释放；单臂任务只订阅控制侧 |
@@ -377,16 +386,16 @@ python kuavo_deploy/src/scripts/script.py --task dagger --config configs/deploy/
 
 一次录制的 `dagger` 任务生成 `<rosbag_output_dir>/<YYYYMMDD>/<episode>.bag`，旁边的 `<episode>/` 保存 `metadata.json` 和 `recorder.log`。录包先于控制任务启动，停止控制任务后封包。可用空间低于 `rosbag_min_free_gb`（默认 10 GiB）时拒绝开始或停止采集。
 
-录制内容包括配置中的相机、传感器与相机 CameraInfo，手臂/末端实际命令、`/joint_cmd`、暂停/停止状态、VR 候选、控制侧 grip 请求，以及 `/dagger/decision`。全身模式增加 `/lb_leg_traj`，底盘模式增加 `/cmd_vel`；腰部候选及请求包含在已有的候选 JSON 中，额外录制自动下发的 `/dagger/vr/waist_config`；身体/头部原始位姿不再默认录制。可通过 `inference.rosbag_extra_topics` 添加其他话题。
+录制内容包括配置中的相机、传感器与相机 CameraInfo，手臂/末端实际命令、`/joint_cmd`、暂停/停止状态、VR 候选、控制侧 grip 请求，以及 `/dagger/decision`。全身模式增加 `/lb_leg_traj`，底盘模式增加 `/cmd_vel`；腰部候选及请求包含在 `DaggerArmCandidate.waist` 中，额外录制自动下发的 `/dagger/vr/waist_config`；身体/头部原始位姿不再默认录制。可通过 `inference.rosbag_extra_topics` 添加其他话题。
 
-`metadata.json` 保存配置快照、话题列表、开始/结束时间、停止原因、任务和录包进程退出码，以及 `bag_closed`。`bag_closed: true` 只表示 bag 正常封包，不表示任务成功或数据质量已经通过检查。录制不再生成 `interventions.jsonl`、追加 `/dagger/episode` 或自动判定数据完整性；检查缺失话题和实际数据质量时直接读取 bag。
+菜单录制的 `metadata.json` 保存配置快照、话题列表、开始/结束时间、停止原因、任务和录包进程退出码，以及 `bag_closed`。`bag_closed: true` 表示 bag 正常封包。菜单录制的缺失话题和数据质量可直接检查 bag。`kuavo_record` ROS 服务另行管理采集、写入 `/dagger/episode` 并导出 `interventions.jsonl`。[采集服务说明](kuavo_data/kuavo_record/README.md)
 
-`/dagger/decision` 使用 JSON `schema_version=4`。每次成功下发后发布一条紧凑标记；暂停、停止时也发布状态标记：
+`/dagger/decision` 使用强类型消息 `kuavo_msgs/DaggerDecision`，`schema_version=4`。每次成功下发后发布一条紧凑标记；暂停、停止时也发布状态标记：
 
 | 字段 | 含义 |
 | --- | --- |
 | `episode_id` | 本次录制标识 |
-| `stamp_ns` | 边侧完成软件下发或进入暂停/停止状态时的 ROS 时间 |
+| `header.stamp` | 边侧完成软件下发或进入暂停/停止状态时的 ROS 时间 |
 | `source` | `policy`、`left_blend`、`right_vr`、`waist_vr`、各部位 `wait_policy` / `policy_blend` 等；多部位用 `+` 连接，暂停/停止为 `paused` / `stopped` |
 | `left_intervention` / `right_intervention` / `waist_intervention` | 本次实际采用的 VR 或接管渐变；等待模型和回切阶段为 false |
 
@@ -485,7 +494,7 @@ python kuavo_data/CvtRosbag2Lerobot.py \
 | 现象 | 检查或处理 |
 | --- | --- |
 | 看不到候选话题 | 检查两机 `ROS_MASTER_URI` / `ROS_IP`、ROS 回连和 Quest3 UDP 连接 |
-| `Ready VR candidate unavailable; restart the updated lower-computer VR node` | 初始化未获得有效候选消息。检查实际配置中的候选话题、消息类型和 JSON；确认配套 KRC 已重新编译、source 并重启 wheel IK |
+| `Ready VR candidate unavailable; restart the updated lower-computer VR node` | 初始化未获得有效候选消息。检查实际配置中的候选话题及 `kuavo_msgs/DaggerArmCandidate` 类型；确认配套 KRC 已重新编译、source 并重启 wheel IK |
 | `Invalid DAgger ready candidate` | 检查此前日志中的具体原因，以及 schema_version、数组长度、状态字段和时间戳；核对两边协议版本 |
 | `Stale candidate packet` | 核对两机 ROS 时间、时钟同步及消息传输延迟；默认允许过去 0.2 秒内或超前不超过 0.05 秒的候选 |
 | 按握把无接管 | 确认选择 `3 dagger`，再检查对应 intervention、arm_candidate/eef 频率及上升沿后新帧，以及候选的 requested/ready/generation；单臂仅响应控制侧握把 |

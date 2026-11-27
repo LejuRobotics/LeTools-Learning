@@ -11,7 +11,6 @@ from threading import Lock
 import sys
 from kuavo_deploy.config import KuavoConfig
 from sensor_msgs.msg import CompressedImage, JointState
-from torchvision.transforms.functional import to_tensor
 from kuavo_humanoid_sdk.msg.kuavo_msgs.msg import sensorsData,lejuClawState
 from kuavo_deploy.utils.signal_controller import ControlSignalManager
 from kuavo_deploy.utils.logging_utils import setup_logger
@@ -134,8 +133,8 @@ class ObsBuffer:
 
     # ===== 数据预处理 =====
     def img_preprocess(self, image):
-        """图像预处理"""
-        return to_tensor(image).unsqueeze(0)
+        """Keep decoded RGB pixels as BCHW uint8 for buffering and transport."""
+        return torch.from_numpy(image).permute(2, 0, 1).contiguous().unsqueeze(0)
 
     def depth_preprocess(self, depth, depth_range=[0, 1500]):
         """深度图像预处理"""

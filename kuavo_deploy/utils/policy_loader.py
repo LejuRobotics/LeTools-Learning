@@ -10,8 +10,26 @@ import torch
 
 from lerobot.configs import PreTrainedConfig
 from lerobot.policies.factory import get_policy_class, make_pre_post_processors
+from lerobot.processor import ObservationProcessorStep
 
 from kuavo_deploy.utils.xvla_florence_pad_token import install_xvla_florence_pad_token_dict_patch
+
+
+class NativeRGBToFloatStep(ObservationProcessorStep):
+    """Convert buffered RGB only when a native policy consumes an observation."""
+
+    def observation(self, observation):
+        for key, value in observation.items():
+            if (
+                key.startswith("observation.images.")
+                and isinstance(value, torch.Tensor)
+                and value.dtype == torch.uint8
+            ):
+                observation[key] = value.to(torch.float32).div(255.0)
+        return observation
+
+    def transform_features(self, features):
+        return features
 
 
 def _progress(msg: str) -> None:
@@ -510,6 +528,7 @@ def load_native_policy_bundle(
         policy.config,
         pretrained_path=str(pretrained_model_dir),
     )
+    preprocessor.steps = [NativeRGBToFloatStep(), *preprocessor.steps]
     _progress(
         f"[策略加载 5/5] 构建预处理器与后处理器完成: (+{time.perf_counter() - wall:.1f}s) · "
         "load_native_policy_bundle 完成"

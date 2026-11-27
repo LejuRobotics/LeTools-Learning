@@ -1,0 +1,8 @@
+# 不跟踪本机服务配置、构建产物、运行数据和缓存。
+/service_config.sh
+/record_msgs_ws/
+/log/
+/outputs/
+/runtime/
+/cache/
+__pycache__/

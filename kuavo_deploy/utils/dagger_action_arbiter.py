@@ -452,7 +452,8 @@ def create_ros_dagger_arbiter(config, env) -> DaggerActionArbiter:
     """Create an arbiter and subscribe to lower-computer candidate topics."""
     import rospy
     from sensor_msgs.msg import JointState
-    from std_msgs.msg import Bool, String
+    from std_msgs.msg import Bool
+    from kuavo_deploy.utils.dagger_msgs import DaggerArmCandidate, DaggerWaistConfig
 
     cfg, env_config = config.inference, config.env
     limits = env.robot._robot_info.get_arm_joint_limits()
@@ -474,30 +475,46 @@ def create_ros_dagger_arbiter(config, env) -> DaggerActionArbiter:
         except ValueError as exc:
             rospy.logwarn_throttle(1.0, f"Invalid DAgger VR eef candidate: {exc}")
 
-    def on_candidate(msg: String) -> None:
-        import json
+    def on_candidate(msg: DaggerArmCandidate) -> None:
         try:
-            packet = json.loads(msg.data)
-            if not isinstance(packet, dict):
-                raise ValueError("VR arm candidate must be a JSON object")
-            stamp = packet["stamp_ns"]
-            if type(stamp) is not int or stamp <= 0:
+            stamp = msg.header.stamp.to_sec()
+            if stamp <= 0:
                 raise ValueError("Missing candidate source timestamp")
-            age = rospy.Time.now().to_sec() - stamp / 1e9
+            age = rospy.Time.now().to_sec() - stamp
             if not -0.05 <= age <= cfg.dagger_vr_action_timeout:
                 raise ValueError(f"Stale candidate packet ({age:.3f}s)")
-            accepted = arbiter.update_vr_arm(packet["position"], packet["velocity"], candidate_status=packet)
+            status = {
+                "schema_version": msg.schema_version,
+                "session": msg.session,
+                "sequence": msg.sequence,
+                "left_requested": msg.left_requested,
+                "right_requested": msg.right_requested,
+                "left_ready": msg.left_ready,
+                "right_ready": msg.right_ready,
+                "left_generation": msg.left_generation,
+                "right_generation": msg.right_generation,
+            }
+            accepted = arbiter.update_vr_arm(msg.position, msg.velocity, candidate_status=status)
             if accepted and arbiter.waist_on:
                 try:
-                    waist = packet["waist"]
-                    source_age = rospy.Time.now().to_sec() - waist["stamp_ns"] / 1e9
-                    arbiter.update_vr_waist(waist, session=packet["session"],
-                                           sequence=packet["sequence"], source_age=source_age)
-                except (ValueError, KeyError, TypeError) as exc:
+                    if not msg.waist_valid:
+                        raise ValueError("KRC did not provide a waist candidate")
+                    waist = {
+                        "config_session": msg.waist.config_session,
+                        "requested": msg.waist.requested,
+                        "ready": msg.waist.ready,
+                        "generation": msg.waist.generation,
+                        "stamp_ns": msg.waist.source_stamp.to_nsec(),
+                        "position": msg.waist.position,
+                    }
+                    source_age = rospy.Time.now().to_sec() - msg.waist.source_stamp.to_sec()
+                    arbiter.update_vr_waist(waist, session=msg.session,
+                                           sequence=msg.sequence, source_age=source_age)
+                except (ValueError, TypeError) as exc:
                     with arbiter._lock:
                         arbiter._waist_ready = False
                     rospy.logwarn_throttle(1.0, f"Invalid KRC waist candidate: {exc}")
-        except (ValueError, KeyError, TypeError) as exc:
+        except (ValueError, TypeError) as exc:
             rospy.logwarn_throttle(1.0, f"Invalid DAgger ready candidate: {exc}")
 
     def update_side(side: str, value: bool) -> None:
@@ -505,10 +522,12 @@ def create_ros_dagger_arbiter(config, env) -> DaggerActionArbiter:
 
     arbiter._ros_subscribers = [
         rospy.Subscriber(cfg.dagger_vr_eef_topic, JointState, on_eef, queue_size=1, tcp_nodelay=True),
-        rospy.Subscriber(cfg.dagger_vr_candidate_topic, String, on_candidate, queue_size=1, tcp_nodelay=True),
+        rospy.Subscriber(cfg.dagger_vr_candidate_topic, DaggerArmCandidate, on_candidate,
+                         queue_size=1, tcp_nodelay=True),
     ]
     try:
-        on_candidate(rospy.wait_for_message(cfg.dagger_vr_candidate_topic, String, timeout=3.0))
+        on_candidate(rospy.wait_for_message(
+            cfg.dagger_vr_candidate_topic, DaggerArmCandidate, timeout=3.0))
         if arbiter._candidate_status is None:
             raise RuntimeError("Robot candidate protocol did not provide a valid packet")
     except Exception:
@@ -522,26 +541,31 @@ def create_ros_dagger_arbiter(config, env) -> DaggerActionArbiter:
             queue_size=1, tcp_nodelay=True,
         ))
     if arbiter.waist_on:
-        import json
         import uuid
 
         # Internal configuration handshake; no duplicate launch/YAML settings on KRC.
-        publisher = rospy.Publisher("/dagger/vr/waist_config", String, queue_size=1, latch=True)
+        publisher = rospy.Publisher(
+            "/dagger/vr/waist_config", DaggerWaistConfig, queue_size=1, latch=True)
         arbiter._waist_config_close = publisher.unregister
 
         def configure_waist():
             session = uuid.uuid4().hex
             arbiter.configure_waist(session)
             lock_position = env.lower_body_lock_target
-            packet = dict(schema_version=1, session=session, which_arm=env_config.which_arm,
-                          lower=list(env_config.limits["lower_body"]["min"]),
-                          upper=list(env_config.limits["lower_body"]["max"]),
-                          lock_mask=arbiter.lower_body_lock_mask.tolist(),
-                          lock_position=np.zeros(4).tolist() if lock_position is None else lock_position.tolist(),
-                          max_speed=cfg.dagger_waist_pose_max_speed,
-                          action_timeout=cfg.dagger_vr_action_timeout,
-                          signal_timeout=cfg.dagger_signal_timeout)
-            publisher.publish(String(data=json.dumps(packet, allow_nan=False)))
+            message = DaggerWaistConfig()
+            message.header.stamp = rospy.Time.now()
+            message.schema_version = 1
+            message.session = session
+            message.which_arm = env_config.which_arm
+            message.lower = list(env_config.limits["lower_body"]["min"])
+            message.upper = list(env_config.limits["lower_body"]["max"])
+            message.lock_mask = arbiter.lower_body_lock_mask.tolist()
+            message.lock_position = (np.zeros(4).tolist() if lock_position is None
+                                     else lock_position.tolist())
+            message.max_speed = cfg.dagger_waist_pose_max_speed
+            message.action_timeout = cfg.dagger_vr_action_timeout
+            message.signal_timeout = cfg.dagger_signal_timeout
+            publisher.publish(message)
 
         arbiter._waist_config_reset = configure_waist
         try:
@@ -583,6 +607,20 @@ def validate_dagger_vr_mode(config, *, ros=None, master=None):
         publishers, subscribers, services = master.getSystemState()
     except Exception as exc:
         raise RuntimeError("无法核对 DAgger 的 ROS 控制路由，已中止实机初始化") from exc
+
+    get_topic_types = getattr(master, "getTopicTypes", None)
+    if get_topic_types is not None:
+        try:
+            candidate_type = dict(get_topic_types()).get(
+                config.inference.dagger_vr_candidate_topic)
+        except Exception as exc:
+            raise RuntimeError("无法核对 DAgger 候选话题类型，已中止实机初始化") from exc
+        expected_type = "kuavo_msgs/DaggerArmCandidate"
+        if candidate_type != expected_type:
+            raise RuntimeError(
+                f"DAgger 候选话题类型必须为 {expected_type}，当前为 "
+                f"{candidate_type or '未发布'}；请编译并重启更新后的 KRC。"
+            )
 
     # Wheel IK advertises actuator publishers in BOTH modes. Its cached
     # candidate flag disables actual actuator writes and enables these two

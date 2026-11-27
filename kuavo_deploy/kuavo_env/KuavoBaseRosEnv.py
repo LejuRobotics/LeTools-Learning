@@ -1128,7 +1128,8 @@ class KuavoBaseRosEnv(gym.Env):
                 self.arm_state[f"{k}"] = v
 
         if self.is_binary and self.eef_type != "sg100":
-            self.arm_state['gripper'] = np.where(self.arm_state['gripper']>0.5, 1, 0)
+            gripper = np.asarray(self.arm_state["gripper"])
+            self.arm_state["gripper"] = np.where(gripper > 0.5, 1, 0)
 
         assert len(self.arm_state.keys()) >= 2, f"arm_state must have exactly 2 elements, but got {len(self.arm_state.keys())}"
 
